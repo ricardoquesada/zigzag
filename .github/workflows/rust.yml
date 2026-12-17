@@ -1,0 +1,88 @@
+name: Rust
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Install X11/Wayland/OpenGL dev libraries and a fallback font on Linux
+      # so the `gui` feature builds and runs headless egui_kittest tests.
+      - name: Install GUI build dependencies (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libx11-dev libx11-xcb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libgl1-mesa-dri libxcursor1 libxrandr2 libxi6 \
+            fonts-dejavu-core
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Check Formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Clippy (gui)
+        run: cargo clippy --all-targets --features gui -- -D warnings
+
+      - name: Check Rustdoc
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+      - name: Build
+        run: cargo build --workspace --locked --verbose
+
+      - name: Run tests
+        run: cargo test --workspace --locked --verbose
+
+      - name: Run tests (gui)
+        run: cargo test --locked --features gui --verbose
+
+      - name: Audit Dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo install cargo-audit
+          for i in 1 2 3; do
+            cargo audit && break
+            echo "Attempt $i failed, retrying in 10s..."
+            sleep 10
+          done
